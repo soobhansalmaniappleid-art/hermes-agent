@@ -5909,12 +5909,45 @@ def _apply_project_workspace(task_id: str, path: str, _name: str = "") -> None:
 
 
 def _wire_callbacks(sid: str):
-    from tools.terminal_tool import set_sudo_password_callback
+    from tools.terminal_tool import set_approval_callback, set_sudo_password_callback
     from tools.skills_tool import set_secret_capture_callback
     from tools.project_tools import set_project_workspace_callback
 
     set_sudo_password_callback(lambda: _block("sudo.request", sid, {}, timeout=120))
     set_project_workspace_callback(_apply_project_workspace)
+
+    # Golgi fork: Codex app-server asks for command/patch approval on this turn's worker
+    # thread. Reuse Hermes' per-session gateway queue so the Golgi proxy can
+    # classify the actual action and the owner can answer it in the app.
+    def codex_approval(command, description, allow_permanent=False):
+        import hashlib
+
+        from tools.approval import (
+            _match_user_deny_rule,
+            _run_approval_gate,
+            detect_hardline_command,
+        )
+
+        label = str(command or "")
+        if detect_hardline_command(label)[0] or _match_user_deny_rule(label):
+            return "deny"
+        result = _run_approval_gate(
+            pattern_key="codex_action:" + hashlib.sha256(label.encode()).hexdigest()[:16],
+            description=str(description or "Codex requests approval"),
+            display_target=label,
+            approval_callback=lambda *_args, **_kwargs: "deny",
+            cron_deny_message="Codex action blocked without an owner.",
+            autoapprove_log_prefix="Codex action",
+            fail_closed_when_no_human=True,
+            allow_permanent=False,
+            allow_session=False,
+        )
+        return "once" if result.get("approved") else "deny"
+
+    agent = (_sessions.get(sid) or {}).get("agent")
+    set_approval_callback(
+        codex_approval if getattr(agent, "api_mode", "") == "codex_app_server" else None
+    )
 
     def secret_cb(env_var, prompt, metadata=None):
         pl = {"prompt": prompt, "env_var": env_var}

@@ -807,6 +807,49 @@ def _(rid, params: dict) -> dict:
     return _ok(rid, payload)
 
 
+@method("session.runtime.set")
+def _(rid, params: dict) -> dict:
+    """Golgi fork: use Codex app-server for one session, leaving siblings alone."""
+    session, err = _sess(params, rid)
+    if err:
+        return err
+    if session.get("running"):
+        return _err(rid, 4009, "session busy")
+    if params.get("runtime") != "codex_app_server":
+        return _err(rid, 4002, "unsupported runtime")
+    agent = session.get("agent")
+    if agent is None:
+        return _err(rid, 5032, "agent initialization failed")
+    if getattr(agent, "provider", "") not in {"openai", "openai-codex"}:
+        return _err(rid, 4002, "Codex runtime requires an OpenAI/Codex model")
+    from hermes_cli.codex_runtime_switch import check_codex_binary_ok
+
+    available, reason = check_codex_binary_ok()
+    if not available:
+        return _err(rid, 5032, f"Codex CLI is unavailable: {reason}")
+    if getattr(agent, "api_mode", "") != "codex_app_server":
+        try:
+            agent.switch_model(
+                new_model=agent.model,
+                new_provider=agent.provider,
+                api_key=agent.api_key,
+                base_url=agent.base_url,
+                api_mode="codex_app_server",
+            )
+        except Exception as exc:
+            return _err(rid, 5001, f"Codex runtime could not start: {exc}")
+    session["model_override"] = {
+        "model": agent.model,
+        "provider": agent.provider,
+        "base_url": agent.base_url,
+        "api_key": agent.api_key,
+        "api_mode": "codex_app_server",
+    }
+    _persist_live_session_runtime(session)
+    _emit_session_info_for_session(params.get("session_id", ""), session)
+    return _ok(rid, {"runtime": "codex_app_server", "model": agent.model})
+
+
 @method("session.cwd.set")
 def _(rid, params: dict) -> dict:
     session, err = _sess_nowait(params, rid)

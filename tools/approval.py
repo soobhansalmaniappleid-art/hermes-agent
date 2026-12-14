@@ -3154,6 +3154,9 @@ def _run_approval_gate(
     autoapprove_log_prefix: str,
     fail_closed_when_no_human: bool = False,
     no_human_block_message: str = "",
+    # Golgi fork: Codex actions may be approved once, never permanently.
+    allow_permanent: bool = True,
+    allow_session: bool = True,
 ) -> dict:
     """Shared human-approval gate for a flagged action (command or tool).
 
@@ -3271,8 +3274,9 @@ def _run_approval_gate(
                 "pattern_key": pattern_key,
                 "pattern_keys": [pattern_key],
                 "description": redact_sensitive_text(description),
-                "allow_permanent": True,
-                "allow_session": True,
+                "allow_permanent": allow_permanent,
+                "allow_session": allow_session,
+                "choices": ["once", *(["session"] if allow_session else []), *(["always"] if allow_permanent else []), "deny"],
             }
             decision = _await_gateway_decision(
                 session_key, notify_cb, approval_data, surface="gateway"
@@ -3287,6 +3291,8 @@ def _run_approval_gate(
             resolved = decision["resolved"]
             choice = decision["choice"]
             deny_reason = decision.get("reason")
+            if (choice == "always" and not allow_permanent) or (choice == "session" and not allow_session):
+                choice = "deny"
 
             if not resolved or choice is None or choice == "deny":
                 if not resolved:
